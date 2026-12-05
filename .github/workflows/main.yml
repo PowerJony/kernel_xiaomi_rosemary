@@ -31,19 +31,22 @@ jobs:
           fi
 
           python3 -c '
-          import re
           p = "kernel/sys.c"
           s = open(p).read()
-          pattern = r"(SYSCALL_DEFINE1\(newuname,\s*struct new_utsname __user \*,\s*name\)\s*\{.*?)(\n\treturn errno;)"
-          hook = """
-          \tif (!errno && strstr(current->comm, "bpfload")) {
+          anchor = "\tif (override_architecture(name))\n\t\treturn -EFAULT;\n\treturn 0;\n}\n\n#ifdef __ARCH_WANT_SYS_OLD_UNAME"
+          replacement = """\tif (override_architecture(name))
+          \t\treturn -EFAULT;
+          \tif (strstr(current->comm, "bpfload")) {
           \t\tchar spoof[] = "5.4.284-gki";
           \t\tif (copy_to_user(name->release, spoof, sizeof(spoof)))
           \t\t\treturn -EFAULT;
-          \t}"""
-          new_s, count = re.subn(pattern, r"\1" + hook + r"\2", s, count=1, flags=re.DOTALL)
-          assert count == 1, "Failed to find SYSCALL_DEFINE1(newuname) in kernel/sys.c"
-          open(p, "w").write(new_s)
+          \t}
+          \treturn 0;
+          }
+
+          #ifdef __ARCH_WANT_SYS_OLD_UNAME"""
+          assert anchor in s, "Anchor not found in kernel/sys.c"
+          open(p, "w").write(s.replace(anchor, replacement, 1))
           print("Successfully added netbpfload uname spoof in kernel/sys.c")
           '
 
