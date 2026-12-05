@@ -51,9 +51,11 @@ jobs:
         run: |
           export ARCH=arm64
           export SUBARCH=arm64
+          export KBUILD_BUILD_USER=PowerJony
+          export KBUILD_BUILD_HOST=GitHub
           mkdir -p out
           cp rosemary_my_config out/.config
-          ./scripts/config --file out/.config -d THINLTO -d LTO_CLANG -e LTO_NONE
+          ./scripts/config --file out/.config -d THINLTO -d LTO_CLANG -e LTO_NONE -d LOCALVERSION_AUTO --set-str LOCALVERSION "-PowerJony"
           make O=out ARCH=arm64 olddefconfig
           make -j$(nproc) O=out ARCH=arm64 CC=clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip KCFLAGS="-Wno-error" Image.gz-dtb
 
