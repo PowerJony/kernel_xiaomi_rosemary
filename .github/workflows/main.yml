@@ -40,18 +40,9 @@ jobs:
           make O=out ARCH=arm64 olddefconfig
           make -j$(nproc) O=out ARCH=arm64 CC=clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip KCFLAGS="-Wno-error" Image.gz-dtb
 
-      - name: Pack AnyKernel3
-        run: |
-          git clone --depth=1 https://github.com AnyKernel3
-          rm -rf AnyKernel3/.git AnyKernel3/README.md AnyKernel3/modules AnyKernel3/patch AnyKernel3/ramdisk
-          sed -i 's/do.devicecheck=1/do.devicecheck=0/g' AnyKernel3/anykernel.sh
-          sed -i 's|block=/dev/block/platform/omap/omap_hsmmc.0/by-name/boot;|block=auto;|g' AnyKernel3/anykernel.sh
-          sed -i 's/is_slot_device=0;/is_slot_device=1;/g' AnyKernel3/anykernel.sh
-          cp out/arch/arm64/boot/Image.gz-dtb AnyKernel3/
-          cd AnyKernel3 && zip -r9 ../Rosemary_OLED_Fix_KernelSU.zip *
-
-      - name: Upload Zip
+      - name: Upload Kernel Image
         uses: actions/upload-artifact@v4
         with:
-          name: Rosemary_OLED_Fix_KernelSU
-          path: Rosemary_OLED_Fix_KernelSU.zip
+          name: Rosemary_Image_gz_dtb
+          path: out/arch/arm64/boot/Image.gz-dtb
+
