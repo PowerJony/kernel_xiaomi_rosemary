@@ -21,7 +21,7 @@ jobs:
         run: |
           curl -LSs "https://githubusercontent.com" | bash -s next
 
-      - name: Patch FT3418 Touch & A16 Kernel Version Spoof
+      - name: Patch FT3418 Touch (No Deep Sleep) & A16 Kernel Spoof
         run: |
           python3 - << 'EOF'
           path = "drivers/input/touchscreen/mediatek/ft3418_i2c/focaltech_core.c"
@@ -31,46 +31,67 @@ jobs:
           # 1. Разблокируем проверку статуса тачскрина Longcheer
           code = code.replace("if (get_lct_tp_work_status())", "if (1)")
 
-          # 2. Ищем тело функции fts_ts_resume (именно определение с '{', а не прототип с ';')
-          sig = "static int fts_ts_resume(struct device *dev)"
+          # 2. Ищем fts_ts_suspend и печатаем её, чтобы видеть точную структуру
+          sig_susp = "static int fts_ts_suspend(struct device *dev)"
           start = 0
-          patched = False
+          patched_susp = False
           while True:
-              idx = code.find(sig, start)
+              idx = code.find(sig_susp, start)
               if idx == -1:
                   break
               brace_idx = code.find("{", idx)
               semi_idx = code.find(";", idx)
               if brace_idx != -1 and (semi_idx == -1 or brace_idx < semi_idx):
                   block = code[idx:idx+2500]
-                  print("=== ORIGINAL fts_ts_resume ===")
+                  print("=== ORIGINAL fts_ts_suspend ===")
                   print(block[:1600])
 
-                  if "msleep(5);" in block:
-                      new_block = block.replace(
-                          "msleep(5);",
-                          "msleep(150);\n\tfts_reset_proc(200);\n\tFTS_INFO(\"Custom OLED resume reset applied\");",
-                          1
-                      )
-                      code = code[:idx] + new_block + code[idx+2500:]
-                      patched = True
-                      print("=== PATCHED via msleep(5) ===")
-                  elif "fts_reset_proc(" in block:
-                      pos = block.find("fts_reset_proc(")
-                      new_block = block[:pos] + "msleep(150);\n\tFTS_INFO(\"Custom OLED resume delay applied\");\n\t" + block[pos:]
-                      code = code[:idx] + new_block + code[idx+2500:]
-                      patched = True
-                      print("=== PATCHED before fts_reset_proc ===")
-                  else:
-                      print("=== FULL fts_ts_resume FOR DEBUG ===")
-                      print(block)
+                  # Заменяем уход в глубокий сон (Deep Sleep 0xA5=0x03) на безопасный режим ожидания как в Recovery
+                  old_sleep = 'FTS_INFO("make TP enter into sleep mode");'
+                  if old_sleep in block:
+                      # Находим блок от FTS_INFO("make TP enter into sleep mode") до закрывающей скобки }
+                      pos = block.find(old_sleep)
+                      end_brace = block.find("}", pos)
+                      if end_brace != -1:
+                          replacement = (
+                              'FTS_INFO("Custom OLED: skip deep sleep, use gesture suspend like Recovery");\n'
+                              '\t\tfts_gesture_suspend(ts_data);\n'
+                              '\t'
+                          )
+                          new_block = block[:pos] + replacement + block[end_brace:]
+                          code = code[:idx] + new_block + code[idx+2500:]
+                          patched_susp = True
+                          print("=== PATCHED fts_ts_suspend SUCCESSFULLY ===")
                   break
-              start = idx + len(sig)
+              start = idx + len(sig_susp)
 
-          assert patched, "Failed to patch fts_ts_resume in focaltech_core.c!"
+          # 3. В fts_ts_resume всегда вызываем fts_gesture_resume(ts_data), чтобы вывести чип из режима ожидания
+          sig_res = "static int fts_ts_resume(struct device *dev)"
+          start = 0
+          patched_res = False
+          while True:
+              idx = code.find(sig_res, start)
+              if idx == -1:
+                  break
+              brace_idx = code.find("{", idx)
+              semi_idx = code.find(";", idx)
+              if brace_idx != -1 and (semi_idx == -1 or brace_idx < semi_idx):
+                  block = code[idx:idx+2000]
+                  target = "if (ts_data->gesture_mode) {\n        fts_gesture_resume(ts_data);\n    } else {\n    }"
+                  if target in block:
+                      new_block = block.replace(target, "fts_gesture_resume(ts_data);", 1)
+                      code = code[:idx] + new_block + code[idx+2000:]
+                      patched_res = True
+                      print("=== PATCHED fts_ts_resume (always fts_gesture_resume) ===")
+                  break
+              start = idx + len(sig_res)
+
+          assert patched_susp, "Failed to patch fts_ts_suspend!"
+          assert patched_res, "Failed to patch fts_ts_resume!"
+
           with open(path, "w") as f:
               f.write(code)
-          print("Successfully patched", path)
+          print("All focaltech_core.c patches applied!")
           EOF
 
           python3 - << 'EOF'
@@ -97,9 +118,10 @@ jobs:
 
       - name: Compile Kernel
         run: |
-          # Убираем -cip124-st8 из Makefile и знак '+' из setlocalversion
-          sed -i 's/^EXTRAVERSION =.*/EXTRAVERSION =/' Makefile
-          sed -i 's/printf "%s" "+"/true/' scripts/setlocalversion
+          # Убираем -cip124-st8 из Makefile, удаляем файлы localversion* и убираем '+' из setlocalversion
+          sed -i 's/^EXTRAVERSION.*/EXTRAVERSION =/' Makefile
+          rm -f localversion*
+          sed -i 's/echo "+"/true/g; s/printf "%s" "+"/true/g' scripts/setlocalversion
 
           export ARCH=arm64
           export SUBARCH=arm64
