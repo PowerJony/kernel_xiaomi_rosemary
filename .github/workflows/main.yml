@@ -21,7 +21,7 @@ jobs:
         run: |
           curl -LSs "https://githubusercontent.com" | bash -s next
 
-      - name: Patch FT3418 Touch & A16 NetBpfLoad Spoof
+      - name: Patch FT3418 Touch & A16 Kernel Version Spoof
         run: |
           f="drivers/input/touchscreen/mediatek/ft3418_i2c/focaltech_core.c"
           if [ -f "$f" ]; then
@@ -36,8 +36,8 @@ jobs:
           anchor = "\tif (override_architecture(name))\n\t\treturn -EFAULT;\n\treturn 0;\n}\n\n#ifdef __ARCH_WANT_SYS_OLD_UNAME"
           replacement = """\tif (override_architecture(name))
           \t\treturn -EFAULT;
-          \tif (strstr(current->comm, "bpfload")) {
-          \t\tchar spoof[] = "5.4.284-gki";
+          \t{
+          \t\tchar spoof[] = "5.4.284-PowerJony";
           \t\tif (copy_to_user(name->release, spoof, sizeof(spoof)))
           \t\t\treturn -EFAULT;
           \t}
@@ -47,15 +47,13 @@ jobs:
           #ifdef __ARCH_WANT_SYS_OLD_UNAME"""
           assert anchor in s, "Anchor not found in kernel/sys.c"
           open(p, "w").write(s.replace(anchor, replacement, 1))
-          print("Successfully added netbpfload uname spoof in kernel/sys.c")
+          print("Successfully added global A16 uname spoof in kernel/sys.c")
           '
 
       - name: Compile Kernel
         run: |
           export ARCH=arm64
           export SUBARCH=arm64
-          export KBUILD_BUILD_USER=PowerJony
-          export KBUILD_BUILD_HOST=GitHub
           mkdir -p out
           cp rosemary_my_config out/.config
           ./scripts/config --file out/.config -d THINLTO -d LTO_CLANG -e LTO_NONE -d LOCALVERSION_AUTO --set-str LOCALVERSION "-PowerJony"
