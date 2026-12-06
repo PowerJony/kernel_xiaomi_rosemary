@@ -20,7 +20,9 @@ jobs:
       - name: Setup Prebuilt Clang
         run: |
           mkdir -p clang
-          wget -q https://github.com -O clang.tar.gz
+          URL=$(curl -s https://github.com | grep -o "https://github.com[^\"]*\.tar\.gz" | head -n 1)
+          echo "Downloading: $URL"
+          wget -q --show-progress "$URL" -O clang.tar.gz
           tar -xzf clang.tar.gz -C clang
           rm clang.tar.gz
 
