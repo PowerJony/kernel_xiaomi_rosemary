@@ -23,16 +23,60 @@ jobs:
 
       - name: Patch FT3418 Touch & A16 Kernel Version Spoof
         run: |
-          f="drivers/input/touchscreen/mediatek/ft3418_i2c/focaltech_core.c"
-          if [ -f "$f" ]; then
-            sed -i '1945,1965s/msleep(5);/msleep(120); fts_reset_proc(200);/' "$f"
-            sed -i 's/if (get_lct_tp_work_status())/if (1)/g' "$f"
-            echo "Patched $f"
-          fi
+          python3 - << 'EOF'
+          path = "drivers/input/touchscreen/mediatek/ft3418_i2c/focaltech_core.c"
+          with open(path, "r") as f:
+              code = f.read()
 
-          python3 -c '
+          # 1. Разблокируем проверку статуса тачскрина Longcheer
+          code = code.replace("if (get_lct_tp_work_status())", "if (1)")
+
+          # 2. Ищем тело функции fts_ts_resume (именно определение с '{', а не прототип с ';')
+          sig = "static int fts_ts_resume(struct device *dev)"
+          start = 0
+          patched = False
+          while True:
+              idx = code.find(sig, start)
+              if idx == -1:
+                  break
+              brace_idx = code.find("{", idx)
+              semi_idx = code.find(";", idx)
+              if brace_idx != -1 and (semi_idx == -1 or brace_idx < semi_idx):
+                  block = code[idx:idx+2500]
+                  print("=== ORIGINAL fts_ts_resume ===")
+                  print(block[:1600])
+
+                  if "msleep(5);" in block:
+                      new_block = block.replace(
+                          "msleep(5);",
+                          "msleep(150);\n\tfts_reset_proc(200);\n\tFTS_INFO(\"Custom OLED resume reset applied\");",
+                          1
+                      )
+                      code = code[:idx] + new_block + code[idx+2500:]
+                      patched = True
+                      print("=== PATCHED via msleep(5) ===")
+                  elif "fts_reset_proc(" in block:
+                      pos = block.find("fts_reset_proc(")
+                      new_block = block[:pos] + "msleep(150);\n\tFTS_INFO(\"Custom OLED resume delay applied\");\n\t" + block[pos:]
+                      code = code[:idx] + new_block + code[idx+2500:]
+                      patched = True
+                      print("=== PATCHED before fts_reset_proc ===")
+                  else:
+                      print("=== FULL fts_ts_resume FOR DEBUG ===")
+                      print(block)
+                  break
+              start = idx + len(sig)
+
+          assert patched, "Failed to patch fts_ts_resume in focaltech_core.c!"
+          with open(path, "w") as f:
+              f.write(code)
+          print("Successfully patched", path)
+          EOF
+
+          python3 - << 'EOF'
           p = "kernel/sys.c"
-          s = open(p).read()
+          with open(p, "r") as f:
+              s = f.read()
           anchor = "\tif (override_architecture(name))\n\t\treturn -EFAULT;\n\treturn 0;\n}\n\n#ifdef __ARCH_WANT_SYS_OLD_UNAME"
           replacement = """\tif (override_architecture(name))
           \t\treturn -EFAULT;
@@ -46,12 +90,17 @@ jobs:
 
           #ifdef __ARCH_WANT_SYS_OLD_UNAME"""
           assert anchor in s, "Anchor not found in kernel/sys.c"
-          open(p, "w").write(s.replace(anchor, replacement, 1))
+          with open(p, "w") as f:
+              f.write(s.replace(anchor, replacement, 1))
           print("Successfully added global A16 uname spoof in kernel/sys.c")
-          '
+          EOF
 
       - name: Compile Kernel
         run: |
+          # Убираем -cip124-st8 из Makefile и знак '+' из setlocalversion
+          sed -i 's/^EXTRAVERSION =.*/EXTRAVERSION =/' Makefile
+          sed -i 's/printf "%s" "+"/true/' scripts/setlocalversion
+
           export ARCH=arm64
           export SUBARCH=arm64
           mkdir -p out
