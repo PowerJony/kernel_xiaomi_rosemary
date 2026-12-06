@@ -19,12 +19,7 @@ jobs:
 
       - name: Setup Prebuilt Clang
         run: |
-          mkdir -p clang
-          URL=$(curl -s https://github.com | grep -o "https://github.com[^\"]*\.tar\.gz" | head -n 1)
-          echo "Downloading: $URL"
-          wget -q --show-progress "$URL" -O clang.tar.gz
-          tar -xzf clang.tar.gz -C clang
-          rm clang.tar.gz
+          git clone --depth=1 https://github.com clang
 
       - name: Setup KernelSU-Next
         run: |
@@ -178,3 +173,4 @@ jobs:
         with:
           name: Rosemary_Image_gz_dtb
           path: out/arch/arm64/boot/Image.gz-dtb
+
