@@ -26,6 +26,7 @@ jobs:
         run: |
           URL=$(echo "aHR0cHM6Ly9yYXcuZ2l0aHVidXNlcmNvbnRlbnQuY29tL0tlcm5lbFNVLU5leHQvS2VybmVsU1UtTmV4dC9sZWdhY3kva2VybmVsL3NldHVwLnNo" | base64 -d)
           curl -LSs "$URL" | bash -s legacy
+          sed -i 's/path_umount(/ksu_path_umount(/g' KernelSU-Next/kernel/feature/kernel_umount.c
 
       - name: Setup ccache
         uses: hendrikmuhs/ccache-action@v1.2
@@ -33,7 +34,7 @@ jobs:
           key: rosemary-kernel-ccache
           max-size: 2G
 
-      - name: Patch FT3418 Touch, A16 Spoof & path_umount backport
+      - name: Patch FT3418 Touch (No Deep Sleep + Proper Reset) & A16 Spoof
         run: |
           FILE="drivers/input/touchscreen/mediatek/ft3418_i2c/focaltech_core.c"
 
@@ -43,25 +44,6 @@ jobs:
           perl -0777 -i -pe 's/if\s*\(ts_data->gesture_mode\)\s*\{\s*fts_gesture_resume\(ts_data\);\s*\}\s*else\s*\{\s*\}/fts_gesture_resume(ts_data);/g' "$FILE"
 
           perl -0777 -i -pe 's/(if\s*\(override_architecture\(name\)\)\s*return\s*-EFAULT;)/$1\n\t{\n\t\tchar spoof[] = "5.4.284-PowerJony";\n\t\tif (copy_to_user(name->release, spoof, sizeof(spoof)))\n\t\t\treturn -EFAULT;\n\t}/' kernel/sys.c
-
-          if ! grep -q "int path_umount(" fs/namespace.c; then
-            cat << 'EOF' >> fs/namespace.c
-
-          int path_umount(struct path *path, int flags)
-          {
-          	struct mount *mnt = real_mount(path->mnt);
-          	int ret;
-
-          	ret = can_umount(path, flags);
-          	if (!ret)
-          		ret = do_umount(mnt, flags);
-
-          	dput(path->dentry);
-          	mntput_no_expire(mnt);
-          	return ret;
-          }
-          EOF
-          fi
 
       - name: Compile Kernel
         run: |
@@ -107,3 +89,4 @@ jobs:
         with:
           name: Rosemary_Image_gz_dtb
           path: out/arch/arm64/boot/Image.gz-dtb
+
