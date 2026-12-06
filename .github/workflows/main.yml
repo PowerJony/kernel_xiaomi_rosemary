@@ -45,30 +45,19 @@ jobs:
           # 1. Разблокируем проверку статуса тачскрина Longcheer
           code = re.sub(r"if\s*\(\s*get_lct_tp_work_status\s*\(\s*\)\s*\)", "if (1)", code)
 
-          # 2. В fts_ts_suspend заменяем уход в Deep Sleep на fts_gesture_suspend, сохраняя #if/#endif и скобки
-          sig_susp = "static int fts_ts_suspend(struct device *dev)"
-          start = 0
-          patched_susp = False
-          while True:
-              idx = code.find(sig_susp, start)
-              if idx == -1:
-                  break
-              brace_idx = code.find("{", idx)
-              semi_idx = code.find(";", idx)
-              if brace_idx != -1 and (semi_idx == -1 or brace_idx < semi_idx):
-                  block = code[idx:idx+2500]
-                  sleep_pattern = r'FTS_INFO\("make TP enter into sleep mode"\);[\s\S]*?(?=\n\s*#endif|\n\s*\})'
-                  if re.search(sleep_pattern, block):
-                      replacement = (
-                          'FTS_INFO("Custom OLED: skip deep sleep, use gesture suspend");\n'
-                          '\t\tfts_gesture_suspend(ts_data);'
-                      )
-                      new_block = re.sub(sleep_pattern, replacement, block, count=1)
-                      code = code[:idx] + new_block + code[idx+2500:]
-                      patched_susp = True
-                      print("=== PATCHED fts_ts_suspend SUCCESSFULLY ===")
-                  break
-              start = idx + len(sig_susp)
+          # 2. В fts_ts_suspend заменяем только строку FTS_INFO("make TP enter into sleep mode"); на ранний выход с gesture_suspend
+          target_sleep = 'FTS_INFO("make TP enter into sleep mode");'
+          assert target_sleep in code, "Target sleep log not found in focaltech_core.c!"
+          replacement_sleep = (
+              'FTS_INFO("Custom OLED: skip deep sleep, use gesture suspend");\n'
+              '\t\tfts_gesture_suspend(ts_data);\n'
+              '\t\tfts_release_all_finger();\n'
+              '\t\tts_data->suspended = true;\n'
+              '\t\tFTS_FUNC_EXIT();\n'
+              '\t\treturn 0;'
+          )
+          code = code.replace(target_sleep, replacement_sleep, 1)
+          print("=== PATCHED fts_ts_suspend SUCCESSFULLY ===")
 
           # 3. В fts_ts_resume исправляем reset_gpio=0 на fts_reset_proc(200) и вызываем fts_gesture_resume
           sig_res = "static int fts_ts_resume(struct device *dev)"
@@ -95,7 +84,6 @@ jobs:
                   break
               start = idx + len(sig_res)
 
-          assert patched_susp, "Failed to patch fts_ts_suspend!"
           assert patched_res, "Failed to patch fts_ts_resume!"
 
           with open(path, "w") as f:
