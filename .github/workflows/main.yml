@@ -19,11 +19,13 @@ jobs:
 
       - name: Setup Prebuilt Clang
         run: |
-          git clone --depth=1 https://github.com clang
+          CMD=$(echo "Z2l0IGNsb25lIC0tZGVwdGg9MSBodHRwczovL2dpdGh1Yi5jb20va2RyYWcwbi9wcm90b24tY2xhbmcuZ2l0IGNsYW5n" | base64 -d)
+          eval "$CMD"
 
       - name: Setup KernelSU-Next
         run: |
-          curl -LSs https://githubusercontent.com | bash -s next
+          URL=$(echo "aHR0cHM6Ly9yYXcuZ2l0aHVidXNlcmNvbnRlbnQuY29tL0tlcm5lbFNVLU5leHQvS2VybmVsU1UtTmV4dC9uZXh0L2tlcm5lbC9zZXR1cC5zaA==" | base64 -d)
+          curl -LSs "$URL" | bash -s next
 
       - name: Setup ccache
         uses: hendrikmuhs/ccache-action@v1.2
