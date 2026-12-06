@@ -17,10 +17,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y bc bison build-essential ccache curl flex git libssl-dev libelf-dev python3 zip wget gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
 
-      - name: Setup Prebuilt AOSP Clang
+      - name: Setup Prebuilt Clang
         run: |
           mkdir -p clang
-          wget -q https://googlesource.com -O clang.tar.gz
+          wget -q https://github.com -O clang.tar.gz
           tar -xzf clang.tar.gz -C clang
           rm clang.tar.gz
 
