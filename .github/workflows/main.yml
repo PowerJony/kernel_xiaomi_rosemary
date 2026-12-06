@@ -12,26 +12,41 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: Install tools and Clang
+      - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y bc bison build-essential ccache curl flex git libssl-dev libelf-dev python3 zip wget clang lld llvm gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+          sudo apt-get install -y bc bison build-essential ccache curl flex git libssl-dev libelf-dev python3 zip wget gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+
+      - name: Setup Prebuilt AOSP Clang
+        run: |
+          mkdir -p clang
+          wget -q https://googlesource.com -O clang.tar.gz
+          tar -xzf clang.tar.gz -C clang
+          rm clang.tar.gz
 
       - name: Setup KernelSU-Next
         run: |
           curl -LSs "https://githubusercontent.com" | bash -s next
 
-      - name: Patch FT3418 Touch (No Deep Sleep) & A16 Kernel Spoof
+      - name: Setup ccache
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: rosemary-kernel-ccache
+          max-size: 2G
+
+      - name: Patch FT3418 Touch (No Deep Sleep + Proper Reset) & A16 Spoof
         run: |
           python3 - << 'EOF'
+          import re
+
           path = "drivers/input/touchscreen/mediatek/ft3418_i2c/focaltech_core.c"
           with open(path, "r") as f:
               code = f.read()
 
           # 1. Разблокируем проверку статуса тачскрина Longcheer
-          code = code.replace("if (get_lct_tp_work_status())", "if (1)")
+          code = re.sub(r"if\s*\(\s*get_lct_tp_work_status\s*\(\s*\)\s*\)", "if (1)", code)
 
-          # 2. Ищем fts_ts_suspend и печатаем её, чтобы видеть точную структуру
+          # 2. В fts_ts_suspend заменяем уход в Deep Sleep на fts_gesture_suspend
           sig_susp = "static int fts_ts_suspend(struct device *dev)"
           start = 0
           patched_susp = False
@@ -43,18 +58,13 @@ jobs:
               semi_idx = code.find(";", idx)
               if brace_idx != -1 and (semi_idx == -1 or brace_idx < semi_idx):
                   block = code[idx:idx+2500]
-                  print("=== ORIGINAL fts_ts_suspend ===")
-                  print(block[:1600])
-
-                  # Заменяем уход в глубокий сон (Deep Sleep 0xA5=0x03) на безопасный режим ожидания как в Recovery
                   old_sleep = 'FTS_INFO("make TP enter into sleep mode");'
                   if old_sleep in block:
-                      # Находим блок от FTS_INFO("make TP enter into sleep mode") до закрывающей скобки }
                       pos = block.find(old_sleep)
                       end_brace = block.find("}", pos)
                       if end_brace != -1:
                           replacement = (
-                              'FTS_INFO("Custom OLED: skip deep sleep, use gesture suspend like Recovery");\n'
+                              'FTS_INFO("Custom OLED: skip deep sleep, use gesture suspend");\n'
                               '\t\tfts_gesture_suspend(ts_data);\n'
                               '\t'
                           )
@@ -65,7 +75,7 @@ jobs:
                   break
               start = idx + len(sig_susp)
 
-          # 3. В fts_ts_resume всегда вызываем fts_gesture_resume(ts_data), чтобы вывести чип из режима ожидания
+          # 3. В fts_ts_resume исправляем reset_gpio=0 на fts_reset_proc(200) и вызываем fts_gesture_resume
           sig_res = "static int fts_ts_resume(struct device *dev)"
           start = 0
           patched_res = False
@@ -76,13 +86,17 @@ jobs:
               brace_idx = code.find("{", idx)
               semi_idx = code.find(";", idx)
               if brace_idx != -1 and (semi_idx == -1 or brace_idx < semi_idx):
-                  block = code[idx:idx+2000]
-                  target = "if (ts_data->gesture_mode) {\n        fts_gesture_resume(ts_data);\n    } else {\n    }"
-                  if target in block:
-                      new_block = block.replace(target, "fts_gesture_resume(ts_data);", 1)
-                      code = code[:idx] + new_block + code[idx+2000:]
+                  block = code[idx:idx+2200]
+                  
+                  rst_pattern = r"gpio_direction_output\s*\(\s*fts_data->pdata->reset_gpio\s*,\s*0\s*\)\s*;\s*msleep\s*\(\s*5\s*\)\s*;"
+                  gest_pattern = r"if\s*\(\s*ts_data->gesture_mode\s*\)\s*\{\s*fts_gesture_resume\s*\(\s*ts_data\s*\)\s*;\s*\}\s*else\s*\{\s*\}"
+
+                  if re.search(rst_pattern, block) and re.search(gest_pattern, block):
+                      new_block = re.sub(rst_pattern, "msleep(100);\n\tfts_reset_proc(200);", block, count=1)
+                      new_block = re.sub(gest_pattern, "fts_gesture_resume(ts_data);", new_block, count=1)
+                      code = code[:idx] + new_block + code[idx+2200:]
                       patched_res = True
-                      print("=== PATCHED fts_ts_resume (always fts_gesture_resume) ===")
+                      print("=== PATCHED fts_ts_resume (proper reset + gesture_resume) ===")
                   break
               start = idx + len(sig_res)
 
@@ -95,41 +109,67 @@ jobs:
           EOF
 
           python3 - << 'EOF'
+          import re
+
           p = "kernel/sys.c"
           with open(p, "r") as f:
               s = f.read()
-          anchor = "\tif (override_architecture(name))\n\t\treturn -EFAULT;\n\treturn 0;\n}\n\n#ifdef __ARCH_WANT_SYS_OLD_UNAME"
-          replacement = """\tif (override_architecture(name))
-          \t\treturn -EFAULT;
-          \t{
-          \t\tchar spoof[] = "5.4.284-PowerJony";
-          \t\tif (copy_to_user(name->release, spoof, sizeof(spoof)))
-          \t\t\treturn -EFAULT;
-          \t}
-          \treturn 0;
-          }
 
-          #ifdef __ARCH_WANT_SYS_OLD_UNAME"""
-          assert anchor in s, "Anchor not found in kernel/sys.c"
+          pattern = r"(if\s*\(\s*override_architecture\s*\(\s*name\s*\)\s*\)\s*return\s+-EFAULT\s*;)\s*(return\s+0\s*;\s*\}\s*#ifdef\s+__ARCH_WANT_SYS_OLD_UNAME)"
+          replacement = r"""\1
+          	{
+          		char spoof[] = "5.4.284-PowerJony";
+          		if (copy_to_user(name->release, spoof, sizeof(spoof)))
+          			return -EFAULT;
+          	}
+          	\2"""
+
+          new_s, count = re.subn(pattern, replacement, s, count=1)
+          assert count == 1, "Anchor not found in kernel/sys.c"
+
           with open(p, "w") as f:
-              f.write(s.replace(anchor, replacement, 1))
+              f.write(new_s)
           print("Successfully added global A16 uname spoof in kernel/sys.c")
           EOF
 
       - name: Compile Kernel
         run: |
-          # Убираем -cip124-st8 из Makefile, удаляем файлы localversion* и убираем '+' из setlocalversion
+          export PATH="$PWD/clang/bin:$PATH"
+          export ARCH=arm64
+          export SUBARCH=arm64
+          export CCACHE_DIR="$HOME/.ccache"
+
           sed -i 's/^EXTRAVERSION.*/EXTRAVERSION =/' Makefile
           rm -f localversion*
           sed -i 's/echo "+"/true/g; s/printf "%s" "+"/true/g' scripts/setlocalversion
 
-          export ARCH=arm64
-          export SUBARCH=arm64
           mkdir -p out
-          cp rosemary_my_config out/.config
-          ./scripts/config --file out/.config -d THINLTO -d LTO_CLANG -e LTO_NONE -d LOCALVERSION_AUTO --set-str LOCALVERSION "-PowerJony"
+          cp arch/arm64/configs/rosemary_my_config out/.config 2>/dev/null || cp rosemary_my_config out/.config
+
+          ./scripts/config --file out/.config \
+            -d THINLTO \
+            -d LTO_CLANG \
+            -e LTO_NONE \
+            -d LOCALVERSION_AUTO \
+            -e KSU \
+            --set-str LOCALVERSION "-PowerJony"
+
           make O=out ARCH=arm64 olddefconfig
-          make -j$(nproc) O=out ARCH=arm64 CC=clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip KCFLAGS="-Wno-error" Image.gz-dtb
+
+          make -j$(nproc) O=out \
+            ARCH=arm64 \
+            CC="ccache clang" \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
+            LD=ld.lld \
+            AR=llvm-ar \
+            NM=llvm-nm \
+            OBJCOPY=llvm-objcopy \
+            OBJDUMP=llvm-objdump \
+            STRIP=llvm-strip \
+            KCFLAGS="-Wno-error" \
+            Image.gz-dtb
 
       - name: Upload Kernel Image
         uses: actions/upload-artifact@v4
