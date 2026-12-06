@@ -35,85 +35,14 @@ jobs:
 
       - name: Patch FT3418 Touch (No Deep Sleep + Proper Reset) & A16 Spoof
         run: |
-          python3 - << 'EOF'
-          import re
+          FILE="drivers/input/touchscreen/mediatek/ft3418_i2c/focaltech_core.c"
 
-          path = "drivers/input/touchscreen/mediatek/ft3418_i2c/focaltech_core.c"
-          with open(path, "r") as f:
-              code = f.read()
+          sed -i 's/if (get_lct_tp_work_status())/if (1)/g' "$FILE"
+          sed -i 's/FTS_INFO("make TP enter into sleep mode");/FTS_INFO("Custom OLED: skip deep sleep, use gesture suspend"); fts_gesture_suspend(ts_data); fts_release_all_finger(); ts_data->suspended = true; FTS_FUNC_EXIT(); return 0;/g' "$FILE"
+          perl -0777 -i -pe 's/gpio_direction_output\(fts_data->pdata->reset_gpio,\s*0\);\s*msleep\(5\);/msleep(100);\n\tfts_reset_proc(200);/g' "$FILE"
+          perl -0777 -i -pe 's/if\s*\(ts_data->gesture_mode\)\s*\{\s*fts_gesture_resume\(ts_data\);\s*\}\s*else\s*\{\s*\}/fts_gesture_resume(ts_data);/g' "$FILE"
 
-          # 1. Разблокируем проверку статуса тачскрина Longcheer
-          code = re.sub(r"if\s*\(\s*get_lct_tp_work_status\s*\(\s*\)\s*\)", "if (1)", code)
-
-          # 2. В fts_ts_suspend заменяем только строку FTS_INFO("make TP enter into sleep mode"); на ранний выход с gesture_suspend
-          target_sleep = 'FTS_INFO("make TP enter into sleep mode");'
-          assert target_sleep in code, "Target sleep log not found in focaltech_core.c!"
-          replacement_sleep = (
-              'FTS_INFO("Custom OLED: skip deep sleep, use gesture suspend");\n'
-              '\t\tfts_gesture_suspend(ts_data);\n'
-              '\t\tfts_release_all_finger();\n'
-              '\t\tts_data->suspended = true;\n'
-              '\t\tFTS_FUNC_EXIT();\n'
-              '\t\treturn 0;'
-          )
-          code = code.replace(target_sleep, replacement_sleep, 1)
-          print("=== PATCHED fts_ts_suspend SUCCESSFULLY ===")
-
-          # 3. В fts_ts_resume исправляем reset_gpio=0 на fts_reset_proc(200) и вызываем fts_gesture_resume
-          sig_res = "static int fts_ts_resume(struct device *dev)"
-          start = 0
-          patched_res = False
-          while True:
-              idx = code.find(sig_res, start)
-              if idx == -1:
-                  break
-              brace_idx = code.find("{", idx)
-              semi_idx = code.find(";", idx)
-              if brace_idx != -1 and (semi_idx == -1 or brace_idx < semi_idx):
-                  block = code[idx:idx+2200]
-                  
-                  rst_pattern = r"gpio_direction_output\s*\(\s*fts_data->pdata->reset_gpio\s*,\s*0\s*\)\s*;\s*msleep\s*\(\s*5\s*\)\s*;"
-                  gest_pattern = r"if\s*\(\s*ts_data->gesture_mode\s*\)\s*\{\s*fts_gesture_resume\s*\(\s*ts_data\s*\)\s*;\s*\}\s*else\s*\{\s*\}"
-
-                  if re.search(rst_pattern, block) and re.search(gest_pattern, block):
-                      new_block = re.sub(rst_pattern, "msleep(100);\n\tfts_reset_proc(200);", block, count=1)
-                      new_block = re.sub(gest_pattern, "fts_gesture_resume(ts_data);", new_block, count=1)
-                      code = code[:idx] + new_block + code[idx+2200:]
-                      patched_res = True
-                      print("=== PATCHED fts_ts_resume (proper reset + gesture_resume) ===")
-                  break
-              start = idx + len(sig_res)
-
-          assert patched_res, "Failed to patch fts_ts_resume!"
-
-          with open(path, "w") as f:
-              f.write(code)
-          print("All focaltech_core.c patches applied!")
-          EOF
-
-          python3 - << 'EOF'
-          import re
-
-          p = "kernel/sys.c"
-          with open(p, "r") as f:
-              s = f.read()
-
-          pattern = r"(if\s*\(\s*override_architecture\s*\(\s*name\s*\)\s*\)\s*return\s+-EFAULT\s*;)\s*(return\s+0\s*;\s*\}\s*#ifdef\s+__ARCH_WANT_SYS_OLD_UNAME)"
-          replacement = r"""\1
-          	{
-          		char spoof[] = "5.4.284-PowerJony";
-          		if (copy_to_user(name->release, spoof, sizeof(spoof)))
-          			return -EFAULT;
-          	}
-          	\2"""
-
-          new_s, count = re.subn(pattern, replacement, s, count=1)
-          assert count == 1, "Anchor not found in kernel/sys.c"
-
-          with open(p, "w") as f:
-              f.write(new_s)
-          print("Successfully added global A16 uname spoof in kernel/sys.c")
-          EOF
+          perl -0777 -i -pe 's/(if\s*\(override_architecture\(name\)\)\s*return\s*-EFAULT;)/$1\n\t{\n\t\tchar spoof[] = "5.4.284-PowerJony";\n\t\tif (copy_to_user(name->release, spoof, sizeof(spoof)))\n\t\t\treturn -EFAULT;\n\t}/' kernel/sys.c
 
       - name: Compile Kernel
         run: |
