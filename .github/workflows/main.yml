@@ -26,6 +26,7 @@ jobs:
         run: |
           URL=$(echo "aHR0cHM6Ly9yYXcuZ2l0aHVidXNlcmNvbnRlbnQuY29tL0tlcm5lbFNVLU5leHQvS2VybmVsU1UtTmV4dC9uZXh0L2tlcm5lbC9zZXR1cC5zaA==" | base64 -d)
           curl -LSs "$URL" | bash -s next
+          grep -rl "copy_to_kernel_nofault" KernelSU-Next/ | xargs -r sed -i 's/copy_to_kernel_nofault/probe_kernel_write/g'
 
       - name: Setup ccache
         uses: hendrikmuhs/ccache-action@v1.2
