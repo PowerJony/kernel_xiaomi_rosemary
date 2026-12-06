@@ -45,7 +45,7 @@ jobs:
           # 1. Разблокируем проверку статуса тачскрина Longcheer
           code = re.sub(r"if\s*\(\s*get_lct_tp_work_status\s*\(\s*\)\s*\)", "if (1)", code)
 
-          # 2. В fts_ts_suspend заменяем уход в Deep Sleep на fts_gesture_suspend
+          # 2. В fts_ts_suspend заменяем уход в Deep Sleep на fts_gesture_suspend, сохраняя #if/#endif и скобки
           sig_susp = "static int fts_ts_suspend(struct device *dev)"
           start = 0
           patched_susp = False
@@ -57,20 +57,16 @@ jobs:
               semi_idx = code.find(";", idx)
               if brace_idx != -1 and (semi_idx == -1 or brace_idx < semi_idx):
                   block = code[idx:idx+2500]
-                  old_sleep = 'FTS_INFO("make TP enter into sleep mode");'
-                  if old_sleep in block:
-                      pos = block.find(old_sleep)
-                      end_brace = block.find("}", pos)
-                      if end_brace != -1:
-                          replacement = (
-                              'FTS_INFO("Custom OLED: skip deep sleep, use gesture suspend");\n'
-                              '\t\tfts_gesture_suspend(ts_data);\n'
-                              '\t'
-                          )
-                          new_block = block[:pos] + replacement + block[end_brace:]
-                          code = code[:idx] + new_block + code[idx+2500:]
-                          patched_susp = True
-                          print("=== PATCHED fts_ts_suspend SUCCESSFULLY ===")
+                  sleep_pattern = r'FTS_INFO\("make TP enter into sleep mode"\);[\s\S]*?(?=\n\s*#endif|\n\s*\})'
+                  if re.search(sleep_pattern, block):
+                      replacement = (
+                          'FTS_INFO("Custom OLED: skip deep sleep, use gesture suspend");\n'
+                          '\t\tfts_gesture_suspend(ts_data);'
+                      )
+                      new_block = re.sub(sleep_pattern, replacement, block, count=1)
+                      code = code[:idx] + new_block + code[idx+2500:]
+                      patched_susp = True
+                      print("=== PATCHED fts_ts_suspend SUCCESSFULLY ===")
                   break
               start = idx + len(sig_susp)
 
